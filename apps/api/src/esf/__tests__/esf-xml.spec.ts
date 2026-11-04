@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { buildReceiptXml, exchangeCode, firstReceipt, receiptField } from '../esf-xml';
 import { EsfXmlClient } from '../esf-xml.client';
+import { esfDraftReviewSignature } from '../esf-matching';
 
 /** Сокращённая выгрузка портала «Выгрузить выделенные в XML-файл». */
 const SAMPLE = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -148,5 +149,60 @@ describe('Недостающие услуги справочника', () => {
 
   it('не выдумывает услуг на обычных сообщениях', () => {
     expect(client.missingServices(['Файл успешно загружен', 'Отсутствует обязательное поле (exchangeCode)'])).toEqual([]);
+  });
+});
+
+describe('Повтор загрузки новой версии черновика', () => {
+  function fixture() {
+    const crmRef = 'ErkinAI.Docs-2611-ABCDE1-R2';
+    const line = { name: 'Services', quantity: 1, price: 35000, unit: 'Месяц', gked: '62.02.0', vatRate: 0, salesTaxRate: 0 };
+    const signature = 'a'.repeat(64);
+    const portal = { openSession: vi.fn().mockResolvedValue({}) };
+    const draft = { getTemplate: vi.fn().mockResolvedValue({ lines: [line], sourceSignature: signature }) };
+    const client = new EsfXmlClient(portal as never, draft as never);
+    const internal = client as unknown as {
+      findByCrmRef: () => Promise<unknown>;
+      exportReceipt: () => Promise<string>;
+      upload: (session: unknown, xml: string, filename: string) => Promise<string[]>;
+    };
+    const lookup = vi.spyOn(internal, 'findByCrmRef').mockResolvedValue(null);
+    const upload = vi.spyOn(internal, 'upload').mockRejectedValue(new Error('Response lost'));
+    vi.spyOn(internal, 'exportReceipt').mockResolvedValue(SAMPLE);
+    const request = { login: 'test', password: 'test', sourceUuid: 'source',
+      sourceSignature: esfDraftReviewSignature(signature, crmRef),
+      crmRef, amount: 35000, deliveryDate: '2026-10-31', note: 'October', lines: [{ name: line.name, quantity: line.quantity, price: line.price }] };
+    return { client, request, lookup, upload, portal, signature };
+  }
+
+  it('повторяет тот же код, если результат первой загрузки пока неизвестен', async () => {
+    const f = fixture();
+    await expect(f.client.createDraft(f.request)).rejects.toThrow('Response lost');
+    await expect(f.client.createDraft(f.request)).rejects.toThrow('Response lost');
+    expect(f.upload.mock.calls.map(([, xml]) => receiptField(firstReceipt(xml), 'exchangeCode'))).toEqual([
+      exchangeCode(f.request.crmRef), exchangeCode(f.request.crmRef),
+    ]);
+  });
+
+  it('после потери ответа подхватывает созданный черновик без повторной загрузки', async () => {
+    const f = fixture();
+    await expect(f.client.createDraft(f.request)).rejects.toThrow('Response lost');
+    const uuid = exchangeCode(f.request.crmRef);
+    f.lookup.mockResolvedValue({ uuid, status: 'Новый' });
+    await expect(f.client.createDraft(f.request)).resolves.toEqual({ uuid });
+    expect(f.upload).toHaveBeenCalledOnce();
+  });
+
+  it('не принимает старый предпросмотр для новой версии', async () => {
+    const f = fixture();
+    await expect(f.client.createDraft({ ...f.request, sourceSignature: f.signature })).rejects.toThrow('попытка создания ЭСФ изменились');
+    expect(f.portal.openSession).not.toHaveBeenCalled();
+    expect(f.upload).not.toHaveBeenCalled();
+  });
+
+  it('не привязывает чужой документ с таким же номером и не загружает дубль', async () => {
+    const f = fixture();
+    f.lookup.mockResolvedValue({ uuid: 'different-document', status: 'Новый' });
+    await expect(f.client.createDraft(f.request)).rejects.toThrow('уже есть на портале');
+    expect(f.upload).not.toHaveBeenCalled();
   });
 });

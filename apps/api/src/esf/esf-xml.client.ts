@@ -4,7 +4,8 @@ import { EsfDraftClient } from './esf-draft.client';
 import { DraftLinesError, mergeDraftLines, type DraftLineInput } from './esf-draft-lines';
 import { decodeHtml, formAction, formFields, htmlText } from './esf-form';
 import { EsfPortalClient, EsfPortalError } from './esf-portal.client';
-import { buildReceiptXml, EsfXmlError, type EsfXmlGood } from './esf-xml';
+import { buildReceiptXml, exchangeCode, EsfXmlError, type EsfXmlGood } from './esf-xml';
+import { esfDraftReviewSignature, mapPortalStatus } from './esf-matching';
 
 /**
  * Создание черновика ЭСФ пакетной загрузкой XML — официальный путь интеграции
@@ -71,8 +72,8 @@ export class EsfXmlClient {
     // Строки образца сохраняют свои единицы, ГКЭД и ставки; добавленные менеджером
     // строки несут единицу и ГКЭД сами. Образец должен быть тем, что он видел.
     const template = await this.draft.getTemplate(req.login, req.password, req.sourceUuid);
-    if (template.sourceSignature !== req.sourceSignature) {
-      throw new EsfXmlPrepareError('ЭСФ-образец изменился. Загрузите строки заново и проверьте их.', 'parse');
+    if (esfDraftReviewSignature(template.sourceSignature, req.crmRef) !== req.sourceSignature) {
+      throw new EsfPortalError('Образец или попытка создания ЭСФ изменились. Загрузите строки заново и проверьте их.', 'parse');
     }
     let lines: EsfDraftLine[];
     try {
@@ -88,6 +89,14 @@ export class EsfXmlClient {
       throw new EsfPortalError('Сумма строк ЭСФ должна совпадать с суммой расчёта.', 'parse');
     }
     const session = await this.portal.openSession(req.login, req.password);
+    const existing = await this.findByCrmRef(session, req.crmRef);
+    if (existing) {
+      if (existing.uuid.toLowerCase() === exchangeCode(req.crmRef) &&
+          ['NEW', 'SENT', 'ACCEPTED'].includes(mapPortalStatus(existing.status))) {
+        return { uuid: existing.uuid };
+      }
+      throw new EsfPortalError(`ЭСФ с номером учётной системы ${req.crmRef} уже есть на портале. Проверьте документ в «Реализации».`, 'parse');
+    }
 
     const sourceXml = await this.exportReceipt(session, req.sourceUuid);
     const goods: EsfXmlGood[] = lines.map((line) => {
@@ -107,11 +116,6 @@ export class EsfXmlClient {
       });
     } catch (error) {
       throw new EsfXmlPrepareError(error instanceof EsfXmlError ? error.message : 'Не удалось собрать файл ЭСФ', 'parse');
-    }
-
-    // Повторная загрузка того же номера учётной системы создала бы второй черновик.
-    if (await this.findByCrmRef(session, req.crmRef)) {
-      throw new EsfPortalError(`ЭСФ с номером учётной системы ${req.crmRef} уже есть на портале`, 'parse');
     }
 
     const filename = `vault-${req.crmRef}.xml`;

@@ -19,7 +19,7 @@ function fixture() {
     companySettings: { findUnique: vi.fn().mockResolvedValue({ esfLogin: 'test', esfPasswordEnc: seal('test-password') }) },
     settlement: { findFirst: vi.fn().mockResolvedValue(settlement) },
     fileAsset: { findFirst: vi.fn().mockResolvedValue({ mimeType: 'application/pdf', size: 100 }) },
-    esfInvoice: { findFirst: vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce({ uuid: 'source' })
+    esfInvoice: { findMany: vi.fn().mockResolvedValue([]), findFirst: vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce({ uuid: 'source' })
       .mockResolvedValueOnce({ id: 'new-esf', uuid: 'new', settlementId: 'set-1', settlementLinks: [{ settlementId: 'set-1' }] }) },
   };
   const draft = { createByCopy: vi.fn().mockResolvedValue({ uuid: 'new' }) };

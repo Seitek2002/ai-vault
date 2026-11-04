@@ -71,6 +71,25 @@ export function esfAccountingRef(settlement: RefSettlement): string {
   return `${REF_PREFIX}${shortCode(settlement)}`;
 }
 
+/** Base reference is generation 1. Only a retired invoice advances it. */
+export function esfDraftGeneration(base: string, ref: string | null): number {
+  const value = ref?.trim().toUpperCase();
+  const prefix = base.toUpperCase();
+  if (value === prefix) return 1;
+  if (!value?.startsWith(`${prefix}-R`)) return 0;
+  const suffix = value.slice(prefix.length + 2);
+  const generation = Number(suffix);
+  return /^[1-9]\d{0,8}$/.test(suffix) && generation >= 2 ? generation : 0;
+}
+
+export function esfDraftReviewSignature(signature: string, crmRef: string): string {
+  // Bind the reviewed preview to its generation, so a stale submit cannot
+  // start a replacement after somebody explicitly detached the old draft.
+  return /-R[1-9]\d*$/i.test(crmRef)
+    ? createHash('sha256').update(JSON.stringify([crmRef, signature])).digest('hex')
+    : signature;
+}
+
 /** Номера, которыми Vault подписывал ЭСФ раньше. Такие ЭСФ уже на портале. */
 export function legacyAccountingRef(settlementId: string): string {
   return `${REF_PREFIX}${settlementId}`;
@@ -121,7 +140,8 @@ export function matchSettlement(input: MatchInput, candidates: SettlementCandida
     const ref = input.crmRef.trim().toLowerCase();
     const systemRef = isAccountingRef(ref);
     const byRef = candidates.filter((c) => systemRef
-      ? [esfAccountingRef(c), edAccountingRef(c), legacyAccountingRef(c.id)].some((own) => own.toLowerCase() === ref)
+      ? esfDraftGeneration(esfAccountingRef(c), ref) > 0 ||
+        [edAccountingRef(c), legacyAccountingRef(c.id)].some((own) => own.toLowerCase() === ref)
       : c.documentNumbers.some((n) => n.trim().toLowerCase() === ref));
     if (systemRef && byRef.length === 0) {
       return { kind: 'none', note: 'Расчёт из номера учётной системы ErkinAI.Docs не найден у этого партнёра' };

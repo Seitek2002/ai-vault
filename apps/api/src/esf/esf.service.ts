@@ -16,11 +16,14 @@ import type { CreateEsfDraftDto } from './dto/esf.dto';
 import {
   RETAIL_INN,
   esfAccountingRef,
+  esfDraftGeneration,
+  esfDraftReviewSignature,
   mapPortalStatus,
   matchSettlement,
   normalizeCompanyName,
   parsePortalAmount,
   parsePortalDate,
+  type RefSettlement,
   type SettlementCandidate,
 } from './esf-matching';
 
@@ -150,6 +153,22 @@ export class EsfService {
     return { settings, settlement, source };
   }
 
+  private async nextDraftRef(organizationId: string, settlement: RefSettlement) {
+    const base = esfAccountingRef(settlement);
+    const retired = await this.prisma.esfInvoice.findMany({
+      where: {
+        organizationId,
+        AND: [
+          { OR: [{ crmRef: base }, { crmRef: { startsWith: `${base}-R` } }] },
+          { OR: [{ matchNote: MANUAL_ESF_DETACH_NOTE }, { settlementId: { not: null } }, { settlementLinks: { some: {} } }] },
+        ],
+      },
+      select: { crmRef: true },
+    });
+    const generation = retired.reduce((next, row) => Math.max(next, esfDraftGeneration(base, row.crmRef) + 1), 1);
+    return generation === 1 ? base : `${base}-R${generation}`;
+  }
+
   async draftPreview(organizationId: string, settlementId: string) {
     const { settings, settlement, source } = await this.draftContext(organizationId, settlementId);
     const template = await this.draft.getTemplate(settings.esfLogin!, openSecret(settings.esfPasswordEnc!), source.uuid)
@@ -164,7 +183,8 @@ export class EsfService {
       const adjusted = { ...line, price };
       if (Math.round(esfLineAmounts(adjusted).total * 100) === Math.round(settlement.amount.toNumber() * 100)) lines[0] = adjusted;
     }
-    return { ...template, lines, sourceUuid: source.uuid, sourceNumber: source.number,
+    const crmRef = await this.nextDraftRef(organizationId, settlement);
+    return { ...template, sourceSignature: esfDraftReviewSignature(template.sourceSignature, crmRef), lines, sourceUuid: source.uuid, sourceNumber: source.number,
       amount: settlement.amount.toNumber(), currency: settlement.currency,
       period: `${MONTH_NAMES_RU[period.month - 1]} ${period.year}`,
       periodYear: period.year, periodMonth: period.month,
@@ -175,7 +195,7 @@ export class EsfService {
       contractDate: settlement.contract.startDate ? isoDate(settlement.contract.startDate) : null,
       contractTitle: settlement.contract.title,
       note: esfDefaultNote(settlement.contract.title, period.year, period.month),
-      crmRef: esfAccountingRef(settlement) };
+      crmRef };
   }
 
   async createDraft(organizationId: string, userId: string, settlementId: string, dto?: CreateEsfDraftDto): Promise<EsfInvoiceDto> {
@@ -192,8 +212,8 @@ export class EsfService {
     if (!dto?.lines?.length || !dto.sourceSignature) throw new BadRequestException('Сначала загрузите и проверьте строки услуг ЭСФ.');
     if (dto.sourceUuid !== source.uuid) throw new BadRequestException('ЭСФ-образец изменился. Загрузите строки заново и проверьте их.');
 
-    // Стабильный номер ErkinAI.Docs: не зависит от номера акта или ЭСФ-образца.
-    const crmRef = esfAccountingRef(settlement);
+    const crmRef = await this.nextDraftRef(organizationId, settlement);
+    const isReplacement = crmRef !== esfAccountingRef(settlement);
 
     // Период услуг выбирает менеджер; по умолчанию — предыдущий завершившийся месяц.
     const today = new Date();
@@ -232,7 +252,9 @@ export class EsfService {
     }).catch(async error => {
       // Запасной путь копирует строки образца один в один — с добавленными или
       // удалёнными строками он не справится, тогда показываем исходную ошибку.
-      if (error instanceof EsfXmlPrepareError && linesFollowTemplate(dto.lines)) {
+      // Portal form copying cannot carry a stable exchange code. Replacements
+      // use XML exclusively so a timeout never creates a second copy.
+      if (!isReplacement && error instanceof EsfXmlPrepareError && linesFollowTemplate(dto.lines)) {
         this.logger.warn(`Пакетная загрузка ЭСФ недоступна (${error.message}) — заполняю форму портала`);
         return this.draft.createByCopy({
           ...request,

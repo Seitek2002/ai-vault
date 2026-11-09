@@ -239,12 +239,16 @@ export class EsfService {
       amount: settlement.amount.toNumber(),
       crmRef,
       note,
-      // Реквизиты договора — наши, а не унаследованные от ЭСФ-образца.
-      contractNumber: shortContractNumber(settlement.contract.number),
+      // Реквизиты договора — наши, а не унаследованные от ЭСФ-образца. Менеджер
+      // может поправить их в окне ЭСФ: в бумажном договоре номер бывает другим.
+      contractNumber: dto.contractNumber?.trim() || shortContractNumber(settlement.contract.number),
       sourceSignature: dto.sourceSignature,
       lines: dto.lines,
     };
-    const contractDateIso = settlement.contract.startDate ? isoDate(settlement.contract.startDate) : null;
+    const contractDateIso = dto.contractDate || (settlement.contract.startDate ? isoDate(settlement.contract.startDate) : null);
+    if (contractDateIso && Number.isNaN(new Date(`${contractDateIso}T00:00:00Z`).getTime())) {
+      throw new BadRequestException('Дата договора указана неверно.');
+    }
     const { uuid } = await this.xml.createDraft({
       ...request,
       deliveryDate: deliveryIso,

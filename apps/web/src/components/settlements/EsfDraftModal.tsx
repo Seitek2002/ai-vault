@@ -20,7 +20,6 @@ interface Props {
   onClose: () => void;
 }
 
-const ruDate = (iso: string) => iso.split('-').reverse().join('.');
 const money = (value: number) => value.toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 /**
@@ -85,6 +84,8 @@ function DraftForm({ preview, creating, error, reloading, onReload, onCreate, on
   const [period, setPeriod] = useState({ year: preview.periodYear, month: preview.periodMonth });
   const [delivery, setDelivery] = useState(preview.deliveryDate);
   const [note, setNote] = useState(preview.note);
+  const [contractNumber, setContractNumber] = useState(preview.contractNumber);
+  const [contractDate, setContractDate] = useState(preview.contractDate ?? '');
   // Строки образца помнят, откуда они: при удалении и добавлении порядок меняется.
   const [edited, setEdited] = useState<EditableEsfLine[]>(
     preview.lines.map((line, index) => ({ name: line.name, quantity: String(line.quantity), price: String(line.price), source: index })));
@@ -171,13 +172,24 @@ function DraftForm({ preview, creating, error, reloading, onReload, onCreate, on
         <span className="mt-1 block text-xs">Попадёт в поле «Примечание» ЭСФ на портале. Если оставить пустым, Vault напишет договор и период.</span>
       </label>
 
+      <div className="mt-4 grid gap-3 sm:grid-cols-2">
+        <label className="block text-[var(--color-text-secondary)]">
+          Номер договора
+          <Input value={contractNumber} maxLength={100} disabled={busy} placeholder={preview.contractNumber}
+            onChange={e => { setContractNumber(e.target.value); setConfirmed(false); }} className="mt-1 text-base" />
+        </label>
+        <label className="block text-[var(--color-text-secondary)]">
+          Дата договора
+          <Input type="date" value={contractDate} disabled={busy}
+            onChange={e => { setContractDate(e.target.value); setConfirmed(false); }} className="mt-1 text-base tabular-nums" />
+        </label>
+      </div>
+      <p className="mt-1 text-xs text-[var(--color-text-secondary)]">
+        Попадут в «Номер и дату договора на поставку» на портале. По умолчанию берутся из карточки договора в Vault.
+        {!preview.contractDate && !contractDate && ' У этого договора в Vault нет даты: укажите её, иначе на портале останется дата из ЭСФ-образца.'}
+      </p>
+
       <dl className="mt-4 space-y-1 rounded-lg bg-[var(--color-bg-elevated)] px-3 py-3 text-[var(--color-text-secondary)]">
-        <div className="flex flex-wrap gap-x-2">
-          <dt>Договор:</dt>
-          <dd className="text-[var(--color-text-primary)] [overflow-wrap:anywhere]">
-            № {preview.contractNumber}{preview.contractDate ? ` от ${ruDate(preview.contractDate)}` : ''}
-          </dd>
-        </div>
         <div className="flex flex-wrap gap-x-2">
           <dt>Номер учётной системы:</dt>
           <dd className="select-all text-[var(--color-text-primary)] [overflow-wrap:anywhere]">{preview.crmRef}</dd>
@@ -188,7 +200,7 @@ function DraftForm({ preview, creating, error, reloading, onReload, onCreate, on
             {preview.sourceNumber ? `ЭСФ № ${preview.sourceNumber}` : 'ЭСФ без номера'} · <span className="select-all font-mono">{preview.sourceUuid}</span>
           </dd>
         </div>
-        <p className="pt-1">Номер договора и номер учётной системы Vault подставит свои; единицы, ГКЭД и налоговые ставки сохранены из образца.</p>
+        <p className="pt-1">Номер учётной системы Vault подставит свой. Единицы, ГКЭД и налоговые ставки сохранены из образца.</p>
       </dl>
 
       <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
@@ -353,6 +365,8 @@ function DraftForm({ preview, creating, error, reloading, onReload, onCreate, on
           onCreate({
             sourceUuid: preview.sourceUuid, sourceSignature: preview.sourceSignature,
             periodYear: period.year, periodMonth: period.month, deliveryDate: delivery, note: note.trim(),
+            ...(contractNumber.trim() ? { contractNumber: contractNumber.trim() } : {}),
+            ...(contractDate ? { contractDate } : {}),
             lines: reviewed.lines.map(({ name, quantity, price, unit, gked }, index) => {
               const source = edited[index]!.source;
               return source === undefined ? { name, quantity, price, unit, gked } : { name, quantity, price, source };

@@ -38,6 +38,28 @@ describe('Номер учётной системы новых ЭСФ', () => {
     expect(links.attach).not.toHaveBeenCalled();
   });
 
+  it('берёт номер и дату договора, поправленные менеджером в окне ЭСФ', async () => {
+    vi.stubEnv('ESF_SECRET_KEY', 'ab'.repeat(32));
+    const id = 'cmup4kfzx003rp520mmvcigam';
+    const prisma = {
+      companySettings: { findUnique: vi.fn().mockResolvedValue({ esfLogin: 'test-login', esfPasswordEnc: seal('test-password') }) },
+      settlement: { findFirst: vi.fn().mockResolvedValue({ id, contractId: 'contract', counterpartyId: 'company', year: 2026, month: 11, amount: new Prisma.Decimal(197000),
+        contract: { title: 'Голосовой ИИ', number: '09/1026', startDate: null }, counterparty: { name: 'Test company' }, steps: [{ type: SettlementStepType.ISSUE_ESF, doneAt: null },
+          { type: SettlementStepType.ISSUE_ACT, fileAssetId: 'act-pdf' }], documents: [] }) },
+      fileAsset: { findFirst: vi.fn().mockResolvedValue({ mimeType: 'application/pdf', size: 100 }) },
+      esfInvoice: { findMany: vi.fn().mockResolvedValue([]), findFirst: vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce({ uuid: 'source-uuid' })
+        .mockResolvedValueOnce({ id: 'new-esf', uuid: 'new-uuid', settlementId: id, settlementLinks: [{ settlementId: id }] }) },
+    };
+    const xml = { createDraft: vi.fn().mockResolvedValue({ uuid: 'new-uuid' }) };
+    const service = new EsfService(prisma as never, {} as never, {} as never, { createByCopy: vi.fn() } as never, {} as never, { attach: vi.fn() } as never, xml as never);
+    vi.spyOn(service, 'sync').mockResolvedValue({ fetched: 1, created: 1, updated: 0, matched: 1, unmatched: 0, errors: [] });
+    vi.spyOn(service, 'findOneDto').mockResolvedValue({ id: 'new-esf' } as never);
+    await service.createDraft('org', 'user', id, { sourceUuid: 'source-uuid', sourceSignature: 'a'.repeat(64),
+      lines: [{ name: 'Голосовой ИИ', quantity: 1, price: 197000 }],
+      contractNumber: '  ГК 26/02/125/ Р  ', contractDate: '2026-02-26' });
+    expect(xml.createDraft).toHaveBeenCalledWith(expect.objectContaining({ contractNumber: 'ГК 26/02/125/ Р', contractDate: '2026-02-26' }));
+  });
+
   it('после отвязки меняет код, сохраняет его при сбое и сопоставляет новый номер с тем же расчётом', async () => {
     vi.stubEnv('ESF_SECRET_KEY', 'ab'.repeat(32));
     const settlement = { id: 'set-1', year: 2026, month: 10, amount: new Prisma.Decimal(35000),

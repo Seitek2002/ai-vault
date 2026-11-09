@@ -35,6 +35,10 @@ export interface CreateEsfDraft {
   /** yyyy-mm-dd */
   deliveryDate?: string;
   note?: string;
+  /** Реквизиты договора, если менеджер поправил их в окне ЭСФ. */
+  contractNumber?: string;
+  /** yyyy-mm-dd */
+  contractDate?: string;
 }
 
 export type EsfStatus = 'NEW' | 'SENT' | 'ACCEPTED' | 'REVOKED' | 'REJECTED' | 'UNKNOWN';

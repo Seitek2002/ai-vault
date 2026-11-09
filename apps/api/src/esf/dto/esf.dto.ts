@@ -77,6 +77,17 @@ export class CreateEsfDraftDto {
   @IsString()
   @MaxLength(250)
   note?: string;
+
+  /** «Номер договора на поставку»; пусто — номер из карточки договора в Vault. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  contractNumber?: string;
+
+  /** Дата договора, yyyy-mm-dd; пусто — дата из карточки договора. */
+  @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'Дата договора указана неверно.' })
+  contractDate?: string;
 }
 
 export class ListEsfDto {

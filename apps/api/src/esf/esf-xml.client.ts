@@ -151,8 +151,11 @@ export class EsfXmlClient {
 
   /** Выгрузка ЭСФ в XML — образец реквизитов для новой. */
   private async exportReceipt(session: Session, uuid: string): Promise<string> {
-    const { html, rows } = await this.loadRows(session);
-    const row = rows.find((r) => r.uuid === uuid);
+    let { html, rows } = await this.loadRows(session);
+    let row = rows.find((r) => r.uuid === uuid);
+    // Портал показывает 20 строк; образец постарше ищем в развёрнутом списке.
+    if (!row) ({ html, rows } = await this.loadRowsWide(session, html));
+    row ??= rows.find((r) => r.uuid === uuid);
     if (!row) throw new EsfXmlPrepareError('ЭСФ-образец не найдена в списке «Реализация»', 'parse');
     const button = this.buttonName(html, EXPORT_LABEL);
     if (!button) throw new EsfXmlPrepareError(`На портале нет действия «${EXPORT_LABEL}»`, 'parse');
@@ -308,6 +311,23 @@ export class EsfXmlClient {
   private async findByCrmRef(session: Session, crmRef: string): Promise<ListRow | null> {
     const { rows } = await this.loadRows(session);
     return rows.find((row) => row.crmRef.trim() === crmRef) ?? null;
+  }
+
+  /** Список «Реализации» на 200 строк — тот же partial-запрос, что делает таблица портала. */
+  private async loadRowsWide(session: Session, html: string): Promise<{ html: string; rows: ListRow[] }> {
+    const response = await session.post(formAction(html, 'form'), new URLSearchParams({
+      'javax.faces.partial.ajax': 'true', 'javax.faces.source': 'form:table',
+      'javax.faces.partial.execute': 'form:table', 'javax.faces.partial.render': 'form:table',
+      'form:table': 'form:table', 'form:table_pagination': 'true', 'form:table_first': '0',
+      'form:table_rows': '200', 'form:table_skipChildren': 'true', 'form:table_encodeFeature': 'true',
+      form: 'form', 'javax.faces.ViewState': this.portal.viewStateOf(html, 'form'),
+    }), { headers: { 'Faces-Request': 'partial/ajax', 'X-Requested-With': 'XMLHttpRequest' } });
+    const xml = await response.text();
+    const state = xml.match(/javax\.faces\.ViewState[^>]*><!\[CDATA\[([\s\S]*?)\]\]>/)?.[1];
+    const fresh = state
+      ? html.replace(/(name="javax\.faces\.ViewState"[^>]*value=")[^"]*(")/g, (_m, before: string, after: string) => `${before}${state}${after}`)
+      : html;
+    return { html: fresh, rows: this.parseRows(xml) };
   }
 
   private async loadRows(session: Session): Promise<{ html: string; rows: ListRow[] }> {

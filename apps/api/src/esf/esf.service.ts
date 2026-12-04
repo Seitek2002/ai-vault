@@ -97,7 +97,7 @@ export class EsfService {
    * ЭСФ этого партнёра с новой датой, суммой и номером учётной системы.
    * Подписать и отправить черновик может только человек — на портале.
    */
-  private async draftContext(organizationId: string, settlementId: string) {
+  private async draftContext(organizationId: string, settlementId: string, sourceUuid?: string) {
     const settings = await this.prisma.companySettings.findUnique({ where: { organizationId } });
     if (!settings?.esfLogin || !settings.esfPasswordEnc) {
       throw new BadRequestException('Кабинет ЭСФ не подключён — укажите логин и пароль в настройках');
@@ -137,12 +137,18 @@ export class EsfService {
     const sameContract = { ...sameCompany, OR: [{ settlement: { contractId: settlement.contractId } },
       { settlementLinks: { some: { settlement: { contractId: settlement.contractId } } } }] };
     let source = null;
+    if (sourceUuid) {
+      // Менеджер выбрал образец сам — только отправленная ЭСФ этого же партнёра:
+      // из образца копируются реквизиты покупателя, его счёт и коды.
+      source = await this.prisma.esfInvoice.findFirst({ where: { ...sameCompany, uuid: sourceUuid } });
+      if (!source) throw new BadRequestException('Образец не найден среди отправленных ЭСФ этого партнёра. Выберите другой.');
+    }
     // A matching total avoids choosing a consolidated multi-month invoice as
     // the regular monthly service breakdown when a matching example exists.
     for (const where of [{ ...sameContract, amount: settlement.amount }, { ...sameCompany, amount: settlement.amount },
       sameContract, sameCompany]) {
-      source = await this.prisma.esfInvoice.findFirst({ where, orderBy: [{ issuedOn: 'desc' }, { importedAt: 'desc' }] });
       if (source) break;
+      source = await this.prisma.esfInvoice.findFirst({ where, orderBy: [{ issuedOn: 'desc' }, { importedAt: 'desc' }] });
     }
     if (!source) {
       throw new BadRequestException(
@@ -150,7 +156,7 @@ export class EsfService {
       );
     }
 
-    return { settings, settlement, source };
+    return { settings, settlement, source, sameCompany };
   }
 
   private async nextDraftRef(organizationId: string, settlement: RefSettlement) {
@@ -169,8 +175,15 @@ export class EsfService {
     return generation === 1 ? base : `${base}-R${generation}`;
   }
 
-  async draftPreview(organizationId: string, settlementId: string) {
-    const { settings, settlement, source } = await this.draftContext(organizationId, settlementId);
+  async draftPreview(organizationId: string, settlementId: string, sourceUuid?: string) {
+    const { settings, settlement, source, sameCompany } = await this.draftContext(organizationId, settlementId, sourceUuid);
+    // Образцы на выбор — отправленные ЭСФ этого партнёра, свежие сверху.
+    const sources = await this.prisma.esfInvoice.findMany({
+      where: sameCompany,
+      orderBy: [{ issuedOn: 'desc' }, { importedAt: 'desc' }],
+      take: 30,
+      select: { uuid: true, number: true, issuedOn: true, deliveryDate: true, amount: true, note: true },
+    });
     const template = await this.draft.getTemplate(settings.esfLogin!, openSecret(settings.esfPasswordEnc!), source.uuid)
       .catch(error => { if (error instanceof EsfPortalError) throw new BadRequestException(error.message); throw error; });
     // ЭСФ выставляют за завершившийся месяц: в октябре услуги — за сентябрь.
@@ -195,6 +208,9 @@ export class EsfService {
       contractDate: settlement.contract.startDate ? isoDate(settlement.contract.startDate) : null,
       contractTitle: settlement.contract.title,
       note: esfDefaultNote(settlement.contract.title, period.year, period.month),
+      sources: sources.map((item) => ({ uuid: item.uuid, number: item.number,
+        date: (item.deliveryDate ?? item.issuedOn)?.toISOString().slice(0, 10) ?? null,
+        amount: item.amount.toNumber(), note: item.note })),
       crmRef };
   }
 
@@ -208,7 +224,7 @@ export class EsfService {
   }
 
   private async createReviewedDraft(organizationId: string, userId: string, settlementId: string, dto?: CreateEsfDraftDto): Promise<EsfInvoiceDto> {
-    const { settings, settlement, source } = await this.draftContext(organizationId, settlementId);
+    const { settings, settlement, source } = await this.draftContext(organizationId, settlementId, dto?.sourceUuid);
     if (!dto?.lines?.length || !dto.sourceSignature) throw new BadRequestException('Сначала загрузите и проверьте строки услуг ЭСФ.');
     if (dto.sourceUuid !== source.uuid) throw new BadRequestException('ЭСФ-образец изменился. Загрузите строки заново и проверьте их.');
 
@@ -216,18 +232,20 @@ export class EsfService {
     const isReplacement = crmRef !== esfAccountingRef(settlement);
 
     // Период услуг выбирает менеджер; по умолчанию — предыдущий завершившийся месяц.
+    // Можно и без периода: тогда месяц не подставляется ни в услуги, ни в примечание.
     const today = new Date();
-    const period = draftPeriod(settlement, dto, today);
-    const periodError = draftPeriodError(settlement, period, today);
+    const period = dto.withoutPeriod ? null : draftPeriod(settlement, dto, today);
+    const periodError = period ? draftPeriodError(settlement, period, today) : null;
     if (periodError) throw new BadRequestException(periodError);
 
-    const deliveryIso = dto.deliveryDate ?? draftDeliveryDate(period, today);
+    const deliveryIso = dto.deliveryDate ?? (period ? draftDeliveryDate(period, today) : isoDate(today));
     const deliveryError = draftDeliveryError(period, deliveryIso, today);
     if (deliveryError) throw new BadRequestException(deliveryError);
     const deliveryDate = portalDate(deliveryIso);
 
     // Примечание менеджер может переписать в окне ЭСФ; пусто — договор и период.
-    const note = dto.note?.trim() || esfDefaultNote(settlement.contract.title, period.year, period.month);
+    const note = dto.note?.trim()
+      || (period ? esfDefaultNote(settlement.contract.title, period.year, period.month) : settlement.contract.title.trim());
 
     // Пакетная загрузка XML — официальный путь интеграции и куда надёжнее
     // заполнения формы портала: услуга в файле обычный текст, карточка в

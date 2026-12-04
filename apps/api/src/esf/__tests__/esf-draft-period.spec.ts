@@ -48,3 +48,12 @@ describe('Дата поставки черновика ЭСФ', () => {
     expect(portalDate('2026-09-30')).toBe('30-09-2026');
   });
 });
+
+describe('Дата поставки ЭСФ без периода', () => {
+  it('ограничивает только будущим', () => {
+    expect(draftDeliveryError(null, '2025-01-15', today)).toBeNull();
+    expect(draftDeliveryError(null, '2026-10-11', today)).toBeNull();
+    expect(draftDeliveryError(null, '2026-10-12', today)).toMatch(/в будущем/);
+    expect(draftDeliveryError(null, '11.10.2026', today)).toMatch(/неверно/);
+  });
+});

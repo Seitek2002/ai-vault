@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { esfDefaultNote, esfLineAmounts, esfLinesTotal, esfPeriodLabel, esfReplacePeriod, esfServiceForPeriod, esfSuggestedPeriod } from './esf';
+import { esfDefaultNote, esfLineAmounts, esfLinesTotal, esfPeriodLabel, esfReplacePeriod, esfServiceForPeriod, esfStripPeriod, esfSuggestedPeriod } from './esf';
 
 const line = { name: 'Услуга', unit: 'Штука', gked: '62.02.0', quantity: 1, price: 30000, vatRate: 0, salesTaxRate: 0 };
 describe('Суммы и периоды строк ЭСФ', () => {
@@ -54,5 +54,19 @@ describe('Примечание ЭСФ', () => {
   it('старое поведение названий услуг сохранено', () => {
     expect(esfServiceForPeriod('Услуга без периода', 2026, 10)).toBe('Услуга без периода — октябрь 2026');
     expect(esfServiceForPeriod('Пакет за август 2026', 2026, 9)).toBe('Пакет за сентябрь 2026');
+  });
+});
+
+describe('ЭСФ без периода', () => {
+  it.each([
+    ['Пакет №1 «ИИ-робот» за период сентябрь 2026', 'Пакет №1 «ИИ-робот»'],
+    ['Доступ к чат-центру за сентябрь 2026', 'Доступ к чат-центру'],
+    ['Голосовой ИИ — октябрь 2026', 'Голосовой ИИ'],
+    ['Услуги ассистента за период: сентябрь 2026 г.', 'Услуги ассистента'],
+  ])('убирает месяц из «%s»', (text, expected) => expect(esfStripPeriod(text)).toBe(expected));
+
+  it('не трогает даты и текст без месяца', () => {
+    expect(esfStripPeriod('Акт оказанных услуг от 30.09.2026 г.')).toBe('Акт оказанных услуг от 30.09.2026 г.');
+    expect(esfStripPeriod('Интеграция с Битрикс24')).toBe('Интеграция с Битрикс24');
   });
 });

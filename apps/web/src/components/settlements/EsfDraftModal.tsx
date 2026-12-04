@@ -3,11 +3,11 @@
 import { useState, type KeyboardEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { FileText, Plus, Trash2, X } from 'lucide-react';
-import { esfDeliveryDate, esfLineAmounts, esfReplacePeriod, type EsfLineAmounts } from '@ai-vault/doc-placeholders';
+import { esfDeliveryDate, esfLineAmounts, esfReplacePeriod, esfServiceForPeriod, esfStripPeriod, type EsfLineAmounts, type EsfPeriod } from '@ai-vault/doc-placeholders';
 import { Button, Input, Modal, Select } from '@/components/ui';
 import { cn } from '@/lib/cn';
 import { fieldClassName } from '@/components/ui/Input';
-import { esfApi, type CreateEsfDraft, type EsfDraftPreview } from '@/lib/api/esf';
+import { esfApi, type CreateEsfDraft, type EsfDraftPreview, type EsfDraftSource } from '@/lib/api/esf';
 import { formatMoney } from '@/lib/api/settlements';
 import { applyEsfPeriod, esfLineBase, esfPeriodOptions, newEsfLine, parsePeriodValue, periodValue, reviewEsfLines, type EditableEsfLine } from '@/lib/esf-draft';
 
@@ -22,15 +22,25 @@ interface Props {
 
 const money = (value: number) => value.toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
+const NO_PERIOD = 'none';
+
+/** «№ 0002026-003-01223174, 05.11.2026, 30 000,00 сом» */
+function sourceLabel(source: EsfDraftSource, currency: string): string {
+  const date = source.date ? source.date.split('-').reverse().join('.') : null;
+  return [source.number ? `№ ${source.number}` : 'Без номера', date, formatMoney(source.amount, currency)].filter(Boolean).join(', ');
+}
+
 /**
  * Отдельное окно для новой ЭСФ: строки услуг, период и дата поставки заполняются
  * здесь, а не в тесной карточке шага. Образец берём с портала, период по
  * умолчанию — предыдущий завершившийся месяц, реквизиты договора — наши.
  */
 export function EsfDraftModal({ settlementId, creating, error, onCreate, onPreviewAct, onClose }: Props) {
+  // Образец Vault подбирает сам; менеджер может выбрать другую ЭСФ этого партнёра.
+  const [sourceUuid, setSourceUuid] = useState<string | undefined>();
   const preview = useQuery({
-    queryKey: ['esf-draft-preview', settlementId],
-    queryFn: () => esfApi.draftPreview(settlementId),
+    queryKey: ['esf-draft-preview', settlementId, sourceUuid ?? 'auto'],
+    queryFn: () => esfApi.draftPreview(settlementId, sourceUuid),
     gcTime: 0,
     retry: false,
     refetchOnWindowFocus: false,
@@ -67,21 +77,26 @@ export function EsfDraftModal({ settlementId, creating, error, onCreate, onPrevi
 
       {preview.isError && <div className="space-y-3 px-5 py-6 text-sm">
         <p role="alert" className="text-[var(--color-danger-text)]">{preview.error instanceof Error ? preview.error.message : 'Не удалось загрузить строки услуг.'}</p>
-        <Button type="button" variant="secondary" onClick={() => void preview.refetch()}>Повторить</Button>
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" variant="secondary" onClick={() => void preview.refetch()}>Повторить</Button>
+          {sourceUuid && <Button type="button" variant="ghost" onClick={() => setSourceUuid(undefined)}>Вернуть образец по умолчанию</Button>}
+        </div>
       </div>}
 
       {preview.data && <DraftForm key={preview.dataUpdatedAt} preview={preview.data} creating={creating} error={error}
         reloading={preview.isFetching} onReload={() => void preview.refetch()}
-        onCreate={onCreate} onPreviewAct={onPreviewAct} />}
+        onSourceChange={setSourceUuid} onCreate={onCreate} onPreviewAct={onPreviewAct} />}
     </div>
   </Modal>;
 }
 
-function DraftForm({ preview, creating, error, reloading, onReload, onCreate, onPreviewAct }: {
+function DraftForm({ preview, creating, error, reloading, onReload, onSourceChange, onCreate, onPreviewAct }: {
   preview: EsfDraftPreview; creating: boolean; error: string; reloading: boolean;
-  onReload: () => void; onCreate: (data: CreateEsfDraft) => void; onPreviewAct: () => void;
+  onReload: () => void; onSourceChange: (uuid: string) => void;
+  onCreate: (data: CreateEsfDraft) => void; onPreviewAct: () => void;
 }) {
-  const [period, setPeriod] = useState({ year: preview.periodYear, month: preview.periodMonth });
+  // null — ЭСФ без периода услуг.
+  const [period, setPeriod] = useState<EsfPeriod | null>({ year: preview.periodYear, month: preview.periodMonth });
   const [delivery, setDelivery] = useState(preview.deliveryDate);
   const [note, setNote] = useState(preview.note);
   const [contractNumber, setContractNumber] = useState(preview.contractNumber);
@@ -113,14 +128,26 @@ function DraftForm({ preview, creating, error, reloading, onReload, onCreate, on
   // Самый поздний допустимый период — расчётный месяц, но не будущий.
   const now = new Date();
   const latest = Math.min(now.getUTCFullYear() * 12 + now.getUTCMonth(), preview.settlementYear * 12 + preview.settlementMonth - 1);
-  const periods = esfPeriodOptions({ year: Math.floor(latest / 12), month: (latest % 12) + 1 });
-  const periodName = periods.find(option => option.value === periodValue(period))?.label ?? preview.period;
+  const months = esfPeriodOptions({ year: Math.floor(latest / 12), month: (latest % 12) + 1 });
+  const periods = [{ value: NO_PERIOD, label: 'Без периода' }, ...months];
+  const periodName = period ? months.find(option => option.value === periodValue(period))?.label ?? preview.period : null;
+  const today = esfDeliveryDate({ year: now.getUTCFullYear(), month: now.getUTCMonth() + 1 });
 
   function changePeriod(value: string) {
+    if (value === NO_PERIOD) {
+      // Без периода месяц не нужен нигде: убираем его из услуг и примечания.
+      setPeriod(null);
+      setEdited(rows => rows.map(row => ({ ...row, name: esfStripPeriod(row.name) })));
+      setNote(text => esfStripPeriod(text));
+      setConfirmed(false);
+      return;
+    }
     const next = parsePeriodValue(value);
+    const wasWithout = period === null;
     setPeriod(next);
     setEdited(rows => applyEsfPeriod(rows, next));
-    setNote(text => esfReplacePeriod(text, next.year, next.month));
+    // Возврат к месяцу после «Без периода» дописывает его и в примечание.
+    setNote(text => wasWithout ? esfServiceForPeriod(text, next.year, next.month) : esfReplacePeriod(text, next.year, next.month));
     setDelivery(esfDeliveryDate(next));
     setConfirmed(false);
   }
@@ -150,17 +177,19 @@ function DraftForm({ preview, creating, error, reloading, onReload, onCreate, on
         <div className="min-w-0">
           <p className="text-[var(--color-text-secondary)]">Период услуг</p>
           <span className="mt-1 block">
-            <Select value={periodValue(period)} onChange={changePeriod} disabled={busy} options={periods} title="Период услуг" />
+            <Select value={period ? periodValue(period) : NO_PERIOD} onChange={changePeriod} disabled={busy} options={periods} title="Период услуг" />
           </span>
         </div>
         <label className="block text-[var(--color-text-secondary)]">
           Дата поставки
-          <Input type="date" value={delivery} disabled={busy} max={esfDeliveryDate(period)}
+          <Input type="date" value={delivery} disabled={busy} max={period ? esfDeliveryDate(period) : today}
             onChange={e => { setDelivery(e.target.value); setConfirmed(false); }} className="mt-1 text-base tabular-nums" />
         </label>
       </div>
       <p className="mt-2 text-[var(--color-text-secondary)]">
-        ЭСФ выставляется за завершившийся месяц, по умолчанию {preview.period}. Выбранный месяц подставится в названия услуг.
+        {period
+          ? <>ЭСФ выставляется за завершившийся месяц, по умолчанию {preview.period}. Выбранный месяц подставится в названия услуг.</>
+          : <>Период не указан: месяц не подставляется в названия услуг и примечание. Дату поставки можно выбрать любую, кроме будущей.</>}
       </p>
 
       <label className="mt-4 block text-[var(--color-text-secondary)]">
@@ -194,17 +223,20 @@ function DraftForm({ preview, creating, error, reloading, onReload, onCreate, on
           <dt>Номер учётной системы:</dt>
           <dd className="select-all text-[var(--color-text-primary)] [overflow-wrap:anywhere]">{preview.crmRef}</dd>
         </div>
-        <div className="flex flex-wrap gap-x-2">
-          <dt>Образец:</dt>
-          <dd className="text-[var(--color-text-primary)] [overflow-wrap:anywhere]">
-            {preview.sourceNumber ? `ЭСФ № ${preview.sourceNumber}` : 'ЭСФ без номера'} · <span className="select-all font-mono">{preview.sourceUuid}</span>
+        <div className="pt-2">
+          <dt>Образец</dt>
+          <dd className="mt-1 text-[var(--color-text-primary)]">
+            <Select value={preview.sourceUuid} disabled={busy} title="Образец ЭСФ"
+              options={preview.sources.map(source => ({ value: source.uuid, label: sourceLabel(source, preview.currency) }))}
+              onChange={uuid => { if (uuid !== preview.sourceUuid) onSourceChange(uuid); }} />
+            <span className="mt-1 block select-all font-mono text-xs text-[var(--color-text-secondary)] [overflow-wrap:anywhere]">{preview.sourceUuid}</span>
           </dd>
         </div>
-        <p className="pt-1">Номер учётной системы Vault подставит свой. Единицы, ГКЭД и налоговые ставки сохранены из образца.</p>
+        <p className="pt-1">Из образца берутся реквизиты покупателя, единицы, ГКЭД и налоговые ставки; при смене образца строки загрузятся заново. Номер учётной системы Vault подставит свой.</p>
       </dl>
 
       <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
-        <h4 className="text-base font-semibold text-[var(--color-text-primary)]">Услуги за {periodName}</h4>
+        <h4 className="text-base font-semibold text-[var(--color-text-primary)]">{periodName ? `Услуги за ${periodName}` : "Услуги"}</h4>
         <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={onReload}>Загрузить заново</Button>
       </div>
 
@@ -364,7 +396,8 @@ function DraftForm({ preview, creating, error, reloading, onReload, onCreate, on
           if (blocked) return;
           onCreate({
             sourceUuid: preview.sourceUuid, sourceSignature: preview.sourceSignature,
-            periodYear: period.year, periodMonth: period.month, deliveryDate: delivery, note: note.trim(),
+            ...(period ? { periodYear: period.year, periodMonth: period.month } : { withoutPeriod: true }),
+            deliveryDate: delivery, note: note.trim(),
             ...(contractNumber.trim() ? { contractNumber: contractNumber.trim() } : {}),
             ...(contractDate ? { contractDate } : {}),
             lines: reviewed.lines.map(({ name, quantity, price, unit, gked }, index) => {

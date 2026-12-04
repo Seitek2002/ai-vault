@@ -35,13 +35,14 @@ export function draftDeliveryDate(period: EsfPeriod, today: Date): string {
   return esfDeliveryDate(period, today);
 }
 
-export function draftDeliveryError(period: EsfPeriod, deliveryDate: string, today: Date): string | null {
+/** `period` null — ЭСФ без периода услуг: дату поставки ограничивает только «не в будущем». */
+export function draftDeliveryError(period: EsfPeriod | null, deliveryDate: string, today: Date): string | null {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(deliveryDate)) return 'Дата поставки указана неверно.';
   const date = new Date(`${deliveryDate}T00:00:00Z`);
   if (Number.isNaN(date.getTime())) return 'Дата поставки указана неверно.';
   const day = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate()));
   if (date > day) return 'Дата поставки не может быть в будущем.';
-  if (date < new Date(Date.UTC(period.year, period.month - 1, 1))) return 'Дата поставки раньше периода услуг.';
+  if (period && date < new Date(Date.UTC(period.year, period.month - 1, 1))) return 'Дата поставки раньше периода услуг.';
   return null;
 }
 

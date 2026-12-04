@@ -1,6 +1,16 @@
 import { api } from './client';
 import type { EsfDraftLine } from '@ai-vault/doc-placeholders';
 
+/** Отправленная ЭСФ этого партнёра, которую можно взять образцом. */
+export interface EsfDraftSource {
+  uuid: string;
+  number: string | null;
+  /** yyyy-mm-dd: дата поставки, а без неё — дата выписки */
+  date: string | null;
+  amount: number;
+  note: string | null;
+}
+
 export interface EsfDraftPreview {
   sourceUuid: string;
   sourceSignature: string;
@@ -23,6 +33,8 @@ export interface EsfDraftPreview {
   /** «Примечание» по умолчанию — договор и период услуг. */
   note: string;
   crmRef: string;
+  /** Образцы на выбор, свежие сверху. */
+  sources: EsfDraftSource[];
 }
 
 export interface CreateEsfDraft {
@@ -35,6 +47,8 @@ export interface CreateEsfDraft {
   /** yyyy-mm-dd */
   deliveryDate?: string;
   note?: string;
+  /** ЭСФ без периода услуг. */
+  withoutPeriod?: boolean;
   /** Реквизиты договора, если менеджер поправил их в окне ЭСФ. */
   contractNumber?: string;
   /** yyyy-mm-dd */
@@ -128,7 +142,8 @@ export const esfApi = {
   hiddenCount: () => api.get<{ count: number }>('/esf/invoices/hidden-count'),
   sync: () => api.post<EsfSyncReport>('/esf/sync', {}),
   /** Черновик на портале для расчёта — подписать и отправить нужно на портале. */
-  draftPreview: (settlementId: string) => api.get<EsfDraftPreview>(`/esf/settlements/${settlementId}/draft-preview`),
+  draftPreview: (settlementId: string, sourceUuid?: string) =>
+    api.get<EsfDraftPreview>(`/esf/settlements/${settlementId}/draft-preview${sourceUuid ? `?sourceUuid=${encodeURIComponent(sourceUuid)}` : ''}`),
   createDraft: (settlementId: string, data: CreateEsfDraft) =>
     api.post<EsfInvoice>(`/esf/settlements/${settlementId}/draft`, data),
   portalListUrl: 'https://esf.salyk.kg/esf/view/document/realization_list.xhtml',

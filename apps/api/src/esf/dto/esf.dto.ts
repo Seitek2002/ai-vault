@@ -84,6 +84,11 @@ export class CreateEsfDraftDto {
   @MaxLength(100)
   contractNumber?: string;
 
+  /** ЭСФ без периода услуг: месяц не подставляется ни в услуги, ни в примечание. */
+  @IsOptional()
+  @IsBoolean()
+  withoutPeriod?: boolean;
+
   /** Дата договора, yyyy-mm-dd; пусто — дата из карточки договора. */
   @IsOptional()
   @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'Дата договора указана неверно.' })

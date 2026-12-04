@@ -47,8 +47,11 @@ export class EsfController {
   /** Черновик ЭСФ на портале для расчёта — подписывает и отправляет человек. */
   @Get('settlements/:id/draft-preview')
   @RequirePermission(Permission.MANAGE_DOCUMENTS)
-  draftPreview(@Param('id') id: string, @CurrentOrgId() organizationId: string) {
-    return this.service.draftPreview(organizationId, id);
+  draftPreview(@Param('id') id: string, @CurrentOrgId() organizationId: string, @Query('sourceUuid') sourceUuid?: string) {
+    if (sourceUuid && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(sourceUuid)) {
+      throw new BadRequestException('Образец ЭСФ указан неверно');
+    }
+    return this.service.draftPreview(organizationId, id, sourceUuid);
   }
 
   @Post('settlements/:id/draft')

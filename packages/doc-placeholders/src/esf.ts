@@ -54,6 +54,15 @@ export function esfServiceForPeriod(name: string, year: number, month: number): 
   return re.test(name) ? name.replace(new RegExp(PERIOD_RE.source, 'gi'), period) : `${name.trim()} — ${period}`;
 }
 
+/**
+ * Убирает период из текста: «Пакет за период сентябрь 2026» → «Пакет»,
+ * «Голосовой ИИ — октябрь 2026» → «Голосовой ИИ». Для ЭСФ без периода.
+ */
+export function esfStripPeriod(text: string): string {
+  const re = new RegExp(`(?:\\s*[—–-]\\s*|\\s+за\\s+период:?\\s+|\\s+за\\s+|^)(?:${PERIOD_RE.source})(?:\\s*г\\.?)?`, 'gi');
+  return text.replace(re, '').replace(/\s{2,}/g, ' ').trim();
+}
+
 /** Меняет месяц и год в тексте, если они там есть, и ничего не дописывает. */
 export function esfReplacePeriod(text: string, year: number, month: number): string {
   return text.replace(new RegExp(PERIOD_RE.source, 'gi'), `${MONTHS[month - 1]} ${year}`);

@@ -38,6 +38,44 @@ describe('Номер учётной системы новых ЭСФ', () => {
     expect(links.attach).not.toHaveBeenCalled();
   });
 
+  it('без периода пишет в примечание только договор и не трогает дату поставки', async () => {
+    vi.stubEnv('ESF_SECRET_KEY', 'ab'.repeat(32));
+    const id = 'set-no-period';
+    const prisma = {
+      companySettings: { findUnique: vi.fn().mockResolvedValue({ esfLogin: 'test-login', esfPasswordEnc: seal('test-password') }) },
+      settlement: { findFirst: vi.fn().mockResolvedValue({ id, contractId: 'contract', counterpartyId: 'company', year: 2026, month: 12, amount: new Prisma.Decimal(30000),
+        contract: { title: 'Голосовой ИИ', number: '09/1026', startDate: null }, counterparty: { name: 'Test company' }, steps: [{ type: SettlementStepType.ISSUE_ESF, doneAt: null },
+          { type: SettlementStepType.ISSUE_ACT, fileAssetId: 'act-pdf' }], documents: [] }) },
+      fileAsset: { findFirst: vi.fn().mockResolvedValue({ mimeType: 'application/pdf', size: 100 }) },
+      esfInvoice: { findMany: vi.fn().mockResolvedValue([]), findFirst: vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce({ uuid: 'c29fa4b6-ced1-476d-8ffa-7025c12b9a89' })
+        .mockResolvedValueOnce({ id: 'new-esf', uuid: 'new-uuid', settlementId: id, settlementLinks: [{ settlementId: id }] }) },
+    };
+    const xml = { createDraft: vi.fn().mockResolvedValue({ uuid: 'new-uuid' }) };
+    const service = new EsfService(prisma as never, {} as never, {} as never, { createByCopy: vi.fn() } as never, {} as never, { attach: vi.fn() } as never, xml as never);
+    vi.spyOn(service, 'sync').mockResolvedValue({ fetched: 1, created: 1, updated: 0, matched: 1, unmatched: 0, errors: [] });
+    vi.spyOn(service, 'findOneDto').mockResolvedValue({ id: 'new-esf' } as never);
+    await service.createDraft('org', 'user', id, { sourceUuid: 'c29fa4b6-ced1-476d-8ffa-7025c12b9a89', sourceSignature: 'a'.repeat(64),
+      lines: [{ name: 'Голосовой ИИ', quantity: 1, price: 30000 }], withoutPeriod: true, deliveryDate: '2025-06-30' });
+    expect(xml.createDraft).toHaveBeenCalledWith(expect.objectContaining({ note: 'Голосовой ИИ', deliveryDate: '2025-06-30' }));
+    // Выбранный образец ищется только среди отправленных ЭСФ этого партнёра.
+    expect(prisma.esfInvoice.findFirst).toHaveBeenCalledWith({ where: expect.objectContaining({
+      counterpartyId: 'company', uuid: 'c29fa4b6-ced1-476d-8ffa-7025c12b9a89' }) });
+  });
+
+  it('не берёт образцом чужую или неотправленную ЭСФ', async () => {
+    vi.stubEnv('ESF_SECRET_KEY', 'ab'.repeat(32));
+    const prisma = {
+      companySettings: { findUnique: vi.fn().mockResolvedValue({ esfLogin: 'test-login', esfPasswordEnc: seal('test-password') }) },
+      settlement: { findFirst: vi.fn().mockResolvedValue({ id: 's', contractId: 'contract', counterpartyId: 'company', year: 2026, month: 12, amount: new Prisma.Decimal(30000),
+        contract: { title: 'Голосовой ИИ', number: '1', startDate: null }, counterparty: { name: 'Test company' }, steps: [{ type: SettlementStepType.ISSUE_ESF, doneAt: null },
+          { type: SettlementStepType.ISSUE_ACT, fileAssetId: 'act-pdf' }], documents: [] }) },
+      fileAsset: { findFirst: vi.fn().mockResolvedValue({ mimeType: 'application/pdf', size: 100 }) },
+      esfInvoice: { findMany: vi.fn().mockResolvedValue([]), findFirst: vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(null) },
+    };
+    const service = new EsfService(prisma as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never);
+    await expect(service.draftPreview('org', 's', '00000000-0000-4000-8000-000000000000')).rejects.toThrow(/Образец не найден/);
+  });
+
   it('берёт номер и дату договора, поправленные менеджером в окне ЭСФ', async () => {
     vi.stubEnv('ESF_SECRET_KEY', 'ab'.repeat(32));
     const id = 'cmup4kfzx003rp520mmvcigam';
@@ -74,7 +112,8 @@ describe('Номер учётной системы новых ЭСФ', () => {
       settlement: { findFirst: vi.fn().mockResolvedValue(settlement) },
       fileAsset: { findFirst: vi.fn().mockResolvedValue({ mimeType: 'application/pdf', size: 10 }) },
       esfInvoice: {
-        findMany: vi.fn().mockResolvedValue(history),
+        // История номеров — для nextDraftRef; список образцов (с фильтром по статусу) здесь пуст.
+        findMany: vi.fn(async ({ where }) => where.status ? [] : history),
         findFirst: vi.fn(async ({ where }) => where.status ? { uuid: 'source' } : where.uuid
           ? { id: 'new', settlementId: settlement.id } : null),
       },
